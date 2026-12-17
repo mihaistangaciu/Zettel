@@ -166,13 +166,17 @@
           </button>
           <div class="menu" id="menuSettings" hidden>
             <div class="menu-section">
+              <div class="menu-title">Lesson</div>
+              <div class="chips" id="lessonChips"></div>
+            </div>
+            <div class="menu-section">
               <div class="menu-title">Direction</div>
               <button class="swap" id="swapBtn" title="Click to swap">
                 <span id="dirLabel"></span>
                 <svg viewBox="0 0 24 24"><path d="M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/></svg>
               </button>
             </div>
-            <div class="menu-section">
+            <div class="menu-section" id="roundSection">
               <div class="menu-title">Questions per round</div>
               <div class="chips" id="chips"></div>
               <div class="custom">Custom <input type="number" id="qNum" min="1"> <span>of <b id="qTotal"></b></span></div>
@@ -239,6 +243,9 @@ const $ = id => document.getElementById(id);
 let cards = [], labels = ["", ""], order = [], pos = 0, revealed = false, count = 0, pending = 0;
 const score = { good: 0, bad: 0 };
 const missed = new Set(); // card indexes answered "no", kept until reload or cleared
+const LESSONS = [1, 2, 3];
+let lesson = LESSONS.includes(+localStorage.getItem("lesson")) ? +localStorage.getItem("lesson") : 1;
+let loadSeq = 0; // guards against out-of-order responses when switching lessons quickly
 let flip = localStorage.getItem("flip") !== "0"; // default: show 2nd column (Romanian), recall 1st (German)
 const front = c => (flip ? c.b : c.a);
 const back = c => (flip ? c.a : c.b);
@@ -339,9 +346,22 @@ function toggleSettings() {
   closeMenus();
   if (open) {
     pending = count;
+    renderLessonChips();
     renderChips();
     $("menuSettings").hidden = false;
     $("settingsBtn").setAttribute("aria-expanded", "true");
+  }
+}
+
+function renderLessonChips() {
+  const box = $("lessonChips");
+  box.replaceChildren();
+  for (const n of LESSONS) {
+    const b = document.createElement("button");
+    b.className = "chip" + (n === lesson ? " selected" : "");
+    b.textContent = `Lesson ${n}`;
+    b.onclick = () => selectLesson(n);
+    box.append(b);
   }
 }
 
@@ -416,11 +436,11 @@ function parseDelimited(text, d) {
   return rows.filter(r => r.some(c => c.trim()));
 }
 
-// Static hosting: read words.csv straight from the site. Same rules as server.py (header row, tab > ; > ,).
-async function loadStatic() {
-  const res = await fetch("words.csv", { cache: "no-store" });
-  if (!res.ok) throw new Error("Could not load words.csv");
-  const text = (await res.text()).replace(/^﻿/, "");
+// Static hosting: read the lesson file straight from the site. Same rules as server.py (header row, tab > ; > ,).
+async function loadStatic(n) {
+  const res = await fetch(`lessons/lesson${n}.csv`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`Could not load lessons/lesson${n}.csv`);
+  const text = (await res.text()).replace(/^\uFEFF/, "");
   const d = text.includes("\t") ? "\t" : text.includes(";") ? ";" : ",";
   const [head = [], ...rows] = parseDelimited(text, d);
   const cards = [];
@@ -432,29 +452,54 @@ async function loadStatic() {
   return { labels: [(head[0] || "").trim() || "Column 1", (head[1] || "").trim() || "Column 2"], cards, skipped };
 }
 
-async function loadData() {
-  const api = await fetch("/api/cards").catch(() => null);
+async function loadData(n) {
+  const api = await fetch(`/api/cards?lesson=${n}`).catch(() => null);
   if (api && api.ok) return api.json();
-  if (api && api.status === 500) throw new Error((await api.json()).error);
-  return loadStatic();
+  if (api && (api.status === 500 || api.status === 400)) throw new Error((await api.json()).error);
+  return loadStatic(n);
+}
+
+function showMessage(html) {
+  for (const id of ["top", "scene", "actions", "hint", "done"]) $(id).hidden = true;
+  $("message").innerHTML = html;
+}
+
+async function loadLesson(n) {
+  const seq = ++loadSeq;
+  closeMenus();
+  try {
+    const data = await loadData(n);
+    if (seq !== loadSeq) return;
+    lesson = n;
+    localStorage.setItem("lesson", n);
+    cards = data.cards;
+    labels = data.labels;
+    missed.clear();
+    renderCounts();
+    renderMissed();
+    $("message").innerHTML = "";
+    $("skipped").hidden = !data.skipped;
+    if (data.skipped) $("skipped").textContent = `${data.skipped} untranslated ${data.skipped === 1 ? "phrase was" : "phrases were"} skipped`;
+    renderDirection();
+    $("roundSection").hidden = !cards.length;
+    if (!cards.length) showMessage(`<p>Lesson ${n} has no words yet.</p>`);
+    else startRound(parseInt(localStorage.getItem("count")) || cards.length);
+  } catch (e) {
+    if (seq !== loadSeq) return;
+    cards = [];
+    $("skipped").hidden = true;
+    showMessage(`<p class="error">${e.message}</p><p>Check your words file and refresh.</p>`);
+  }
+}
+
+function selectLesson(n) {
+  if (n === lesson && cards.length) { closeMenus(); return; }
+  loadLesson(n);
 }
 
 async function init() {
-  try {
-    const data = await loadData();
-    if (!data.cards.length) throw new Error("No cards found in the file.");
-    cards = data.cards;
-    labels = data.labels;
-    if (data.skipped) {
-      $("skipped").textContent = `${data.skipped} untranslated ${data.skipped === 1 ? "phrase was" : "phrases were"} skipped`;
-      $("skipped").hidden = false;
-    }
-    renderDirection();
-    $("nav").hidden = false;
-    startRound(parseInt(localStorage.getItem("count")) || cards.length);
-  } catch (e) {
-    $("message").innerHTML = `<p class="error">${e.message}</p><p>Check your words file and refresh.</p>`;
-  }
+  $("nav").hidden = false;
+  await loadLesson(lesson);
 }
 
 $("reveal").onclick = reveal;

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Local server: serves the UI and reads the word file from disk on every request.
 
-Usage: python3 server.py [path/to/words.csv] [--port 8000] [--no-header] [--labels German Romanian]
+Usage: python3 server.py [path/to/lessons_dir] [--port 8000] [--no-header] [--labels German Romanian]
+
+The lessons directory holds lesson1.csv, lesson2.csv, lesson3.csv.
 """
 import argparse
 import csv
@@ -9,6 +11,7 @@ import json
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).parent
 
@@ -28,12 +31,13 @@ def load_cards(path: Path, header: bool, labels: list) -> dict:
             cards.append({"a": a, "b": b})
         else:
             skipped += 1  # untranslated phrase
-    if not cards:
-        raise ValueError("No rows with both columns filled in were found.")
     return {"labels": labels, "cards": cards, "skipped": skipped}
 
 
-def make_handler(words_path: Path, header: bool = True, labels: list = ("Column 1", "Column 2")):
+LESSONS = (1, 2, 3)
+
+
+def make_handler(lessons_dir: Path, header: bool = True, labels: list = ("Column 1", "Column 2")):
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status, body: bytes, content_type: str):
             self.send_response(status)
@@ -44,9 +48,15 @@ def make_handler(words_path: Path, header: bool = True, labels: list = ("Column 
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.path in ("/", "/index.html"):
+            url = urlparse(self.path)
+            if url.path in ("/", "/index.html"):
                 self._send(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
-            elif self.path == "/api/cards":
+            elif url.path == "/api/cards":
+                lesson = parse_qs(url.query).get("lesson", ["1"])[0]
+                if not lesson.isdigit() or int(lesson) not in LESSONS:
+                    self._send(400, json.dumps({"error": f"Unknown lesson: {lesson}"}).encode(), "application/json; charset=utf-8")
+                    return
+                words_path = lessons_dir / f"lesson{lesson}.csv"
                 try:
                     body, status = json.dumps(load_cards(words_path, header, list(labels))).encode(), 200
                 except Exception as e:  # shown to the user in the UI
@@ -63,14 +73,14 @@ def make_handler(words_path: Path, header: bool = True, labels: list = ("Column 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("file", nargs="?", default=str(ROOT / "words.csv"))
+    ap.add_argument("lessons_dir", nargs="?", default=str(ROOT / "lessons"))
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--no-header", action="store_true", help="first row is data, not a header")
     ap.add_argument("--labels", nargs=2, default=["German", "Romanian"], metavar=("COL1", "COL2"),
                     help="column names when there is no header row (default: German Romanian)")
     args = ap.parse_args()
-    words = Path(args.file).expanduser().resolve()
+    lessons = Path(args.lessons_dir).expanduser().resolve()
     url = f"http://127.0.0.1:{args.port}"
-    print(f"Words file: {words}\nOpen {url}  (Ctrl+C to stop)")
+    print(f"Lessons directory: {lessons}\nOpen {url}  (Ctrl+C to stop)")
     webbrowser.open(url)
-    ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(words, not args.no_header, args.labels)).serve_forever()
+    ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(lessons, not args.no_header, args.labels)).serve_forever()
